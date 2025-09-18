@@ -248,3 +248,245 @@
     (ok profile-id)
   )
 )
+
+;; Establish verifiable social connection with another user
+(define-public (follow-user (following-id uint))
+  (let
+    (
+      (follower-profile-result (map-get? principal-to-profile tx-sender))
+      (current-block stacks-block-height)
+    )
+    ;; Resolve follower's verified identity
+    (match follower-profile-result
+      follower-id
+      (begin
+        ;; Prevent circular self-following relationships
+        (asserts! (not (is-eq follower-id following-id)) ERR_SELF_FOLLOW)
+        
+        ;; Validate target profile exists and is active
+        (asserts! (is-some (get-profile following-id)) ERR_PROFILE_NOT_FOUND)
+        
+        ;; Check for existing relationship to prevent duplicates
+        (asserts! (not (is-following follower-id following-id)) ERR_ALREADY_FOLLOWING)
+        
+        ;; Create timestamped follow relationship record
+        (map-set following
+          { follower: follower-id, following: following-id }
+          { followed-at: current-block, is-active: true }
+        )
+        
+        ;; Update follower count metrics for followed user
+        (match (get-profile following-id)
+          following-profile
+          (map-set profiles
+            { profile-id: following-id }
+            (merge following-profile { follower-count: (+ (get follower-count following-profile) u1) })
+          )
+          false
+        )
+        
+        ;; Update following count metrics for follower user
+        (match (get-profile follower-id)
+          follower-profile
+          (map-set profiles
+            { profile-id: follower-id }
+            (merge follower-profile { following-count: (+ (get following-count follower-profile) u1) })
+          )
+          false
+        )
+        
+        (ok true)
+      )
+      ERR_PROFILE_NOT_FOUND
+    )
+  )
+)
+
+;; Remove existing social connection between users
+(define-public (unfollow-user (following-id uint))
+  (let
+    (
+      (follower-profile-result (map-get? principal-to-profile tx-sender))
+    )
+    ;; Resolve follower's verified identity
+    (match follower-profile-result
+      follower-id
+      (begin
+        ;; Verify active relationship exists before removal
+        (asserts! (is-following follower-id following-id) ERR_NOT_FOLLOWING)
+        
+        ;; Remove follow relationship from social graph
+        (map-delete following { follower: follower-id, following: following-id })
+        
+        ;; Decrement follower count for previously followed user
+        (match (get-profile following-id)
+          following-profile
+          (map-set profiles
+            { profile-id: following-id }
+            (merge following-profile { follower-count: (- (get follower-count following-profile) u1) })
+          )
+          false
+        )
+        
+        ;; Decrement following count for unfollowing user
+        (match (get-profile follower-id)
+          follower-profile
+          (map-set profiles
+            { profile-id: follower-id }
+            (merge follower-profile { following-count: (- (get following-count follower-profile) u1) })
+          )
+          false
+        )
+        
+        (ok true)
+      )
+      ERR_PROFILE_NOT_FOUND
+    )
+  )
+)
+
+;; Publish content to decentralized social network
+(define-public (create-post (content (string-utf8 500)))
+  (let
+    (
+      (author-profile-result (map-get? principal-to-profile tx-sender))
+      (post-id (var-get next-post-id))
+      (current-block stacks-block-height)
+    )
+    ;; Resolve author's verified profile identity
+    (match author-profile-result
+      author-id
+      (begin
+        ;; Create immutable content record with metadata
+        (map-set posts
+          { post-id: post-id }
+          {
+            author: author-id,
+            content: content,
+            created-at: current-block,
+            boosted-amount: u0,
+            endorsement-count: u0,
+            is-active: true
+          }
+        )
+        
+        ;; Update author's content publication metrics
+        (match (get-profile author-id)
+          author-profile
+          (map-set profiles
+            { profile-id: author-id }
+            (merge author-profile { post-count: (+ (get post-count author-profile) u1) })
+          )
+          false
+        )
+        
+        ;; Increment global post counter for next publication
+        (var-set next-post-id (+ post-id u1))
+        
+        (ok post-id)
+      )
+      ERR_PROFILE_NOT_FOUND
+    )
+  )
+)
+
+;; Amplify content visibility through economic commitment
+(define-public (boost-post (post-id uint) (amount uint))
+  (let
+    (
+      (current-block stacks-block-height)
+    )
+    ;; Validate minimum boost amount meets protocol standards
+    (asserts! (>= amount MIN_POST_BOOST) ERR_INVALID_AMOUNT)
+    
+    ;; Verify target post exists and is accessible
+    (asserts! (is-some (get-post post-id)) ERR_POST_NOT_FOUND)
+    
+    ;; Check user has sufficient balance for boost commitment
+    (asserts! (>= (stx-get-balance tx-sender) amount) ERR_INSUFFICIENT_FUNDS)
+    
+    ;; Transfer boost funds to protocol treasury for content amplification
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+    
+    ;; Record timestamped boost transaction with amount
+    (map-set post-boosts
+      { post-id: post-id, booster: tx-sender }
+      { amount: amount, boosted-at: current-block }
+    )
+    
+    ;; Update post's cumulative boost amount for ranking algorithms
+    (match (get-post post-id)
+      post-data
+      (map-set posts
+        { post-id: post-id }
+        (merge post-data { boosted-amount: (+ (get boosted-amount post-data) amount) })
+      )
+      false
+    )
+    
+    (ok true)
+  )
+)
+
+;; Endorse content quality through stake-backed validation
+(define-public (endorse-post (post-id uint) (stake-amount uint))
+  (let
+    (
+      (endorser-profile-result (map-get? principal-to-profile tx-sender))
+      (current-block stacks-block-height)
+    )
+    ;; Validate endorsement meets minimum stake requirement
+    (asserts! (>= stake-amount MIN_ENDORSEMENT_STAKE) ERR_INVALID_AMOUNT)
+    
+    ;; Verify target post exists for endorsement
+    (asserts! (is-some (get-post post-id)) ERR_POST_NOT_FOUND)
+    
+    ;; Resolve endorser's verified profile identity
+    (match endorser-profile-result
+      endorser-id
+      (begin
+        ;; Prevent duplicate endorsements from same user
+        (asserts! (is-none (map-get? post-endorsements { post-id: post-id, endorser: endorser-id })) ERR_ALREADY_ENDORSED)
+        
+        ;; Verify endorser has sufficient balance for stake commitment
+        (asserts! (>= (stx-get-balance tx-sender) stake-amount) ERR_INSUFFICIENT_FUNDS)
+        
+        ;; Lock endorsement stake in protocol treasury
+        (try! (stx-transfer? stake-amount tx-sender (as-contract tx-sender)))
+        
+        ;; Record timestamped endorsement with stake amount
+        (map-set post-endorsements
+          { post-id: post-id, endorser: endorser-id }
+          { endorsed-at: current-block, stake-amount: stake-amount }
+        )
+        
+        ;; Increment post's total endorsement counter
+        (match (get-post post-id)
+          post-data
+          (map-set posts
+            { post-id: post-id }
+            (merge post-data { endorsement-count: (+ (get endorsement-count post-data) u1) })
+          )
+          false
+        )
+        
+        ;; Boost original author's reputation through community validation
+        (match (get-post post-id)
+          post-data
+          (match (get-profile (get author post-data))
+            author-profile
+            (map-set profiles
+              { profile-id: (get author post-data) }
+              (merge author-profile { total-endorsements: (+ (get total-endorsements author-profile) u1) })
+            )
+            false
+          )
+          false
+        )
+        
+        (ok true)
+      )
+      ERR_PROFILE_NOT_FOUND
+    )
+  )
+)
