@@ -490,3 +490,133 @@
     )
   )
 )
+
+;; Validate peer reputation through economic stake backing
+(define-public (endorse-profile (endorsed-id uint) (stake-amount uint) (message (string-utf8 140)))
+  (let
+    (
+      (endorser-profile-result (map-get? principal-to-profile tx-sender))
+      (current-block stacks-block-height)
+    )
+    ;; Validate endorsement meets minimum stake requirement
+    (asserts! (>= stake-amount MIN_ENDORSEMENT_STAKE) ERR_INVALID_AMOUNT)
+    
+    ;; Verify target profile exists for endorsement
+    (asserts! (is-some (get-profile endorsed-id)) ERR_PROFILE_NOT_FOUND)
+    
+    ;; Resolve endorser's verified profile identity
+    (match endorser-profile-result
+      endorser-id
+      (begin
+        ;; Prevent self-endorsement to maintain integrity
+        (asserts! (not (is-eq endorser-id endorsed-id)) ERR_UNAUTHORIZED)
+        
+        ;; Check for existing endorsement to prevent duplicates
+        (asserts! (is-none (map-get? profile-endorsements { endorser: endorser-id, endorsed: endorsed-id })) ERR_ALREADY_ENDORSED)
+        
+        ;; Verify endorser has sufficient balance for stake commitment
+        (asserts! (>= (stx-get-balance tx-sender) stake-amount) ERR_INSUFFICIENT_FUNDS)
+        
+        ;; Lock peer endorsement stake in protocol treasury
+        (try! (stx-transfer? stake-amount tx-sender (as-contract tx-sender)))
+        
+        ;; Record comprehensive peer endorsement with message
+        (map-set profile-endorsements
+          { endorser: endorser-id, endorsed: endorsed-id }
+          { endorsed-at: current-block, stake-amount: stake-amount, message: message }
+        )
+        
+        ;; Increase endorsed user's reputation through peer validation
+        (match (get-profile endorsed-id)
+          endorsed-profile
+          (map-set profiles
+            { profile-id: endorsed-id }
+            (merge endorsed-profile { total-endorsements: (+ (get total-endorsements endorsed-profile) u1) })
+          )
+          false
+        )
+        
+        (ok true)
+      )
+      ERR_PROFILE_NOT_FOUND
+    )
+  )
+)
+
+;; Update profile information while maintaining identity verification
+(define-public (update-profile (bio (string-utf8 280)) (avatar-url (string-ascii 200)))
+  (let
+    (
+      (profile-result (map-get? principal-to-profile tx-sender))
+    )
+    (match profile-result
+      profile-id
+      (match (get-profile profile-id)
+        profile-data
+        (begin
+          (map-set profiles
+            { profile-id: profile-id }
+            (merge profile-data { bio: bio, avatar-url: avatar-url })
+          )
+          (ok true)
+        )
+        ERR_PROFILE_NOT_FOUND
+      )
+      ERR_PROFILE_NOT_FOUND
+    )
+  )
+)
+
+;; Enhance reputation through additional economic stake commitment
+(define-public (stake-for-reputation (amount uint))
+  (let
+    (
+      (profile-result (map-get? principal-to-profile tx-sender))
+      (current-block stacks-block-height)
+    )
+    ;; Validate minimum additional stake amount
+    (asserts! (>= amount MIN_POST_BOOST) ERR_INVALID_AMOUNT)
+    
+    ;; Check user has sufficient balance for additional staking
+    (asserts! (>= (stx-get-balance tx-sender) amount) ERR_INSUFFICIENT_FUNDS)
+    
+    (match profile-result
+      profile-id
+      (begin
+        ;; Transfer additional reputation stake to protocol treasury
+        (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+        
+        ;; Update profile's total cumulative stake amount
+        (match (get-profile profile-id)
+          profile-data
+          (map-set profiles
+            { profile-id: profile-id }
+            (merge profile-data { staked-amount: (+ (get staked-amount profile-data) amount) })
+          )
+          false
+        )
+        
+        ;; Record additional stake transaction with timestamp
+        (map-set profile-stakes
+          { profile-id: profile-id, staker: tx-sender }
+          { amount: amount, staked-at: current-block }
+        )
+        
+        (ok true)
+      )
+      ERR_PROFILE_NOT_FOUND
+    )
+  )
+)
+
+;; PROTOCOL ADMINISTRATION AND GOVERNANCE
+
+;; Update protocol fee structure (restricted to contract owner)
+(define-public (set-protocol-fee-rate (new-rate uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (asserts! (<= new-rate u1000) ERR_INVALID_AMOUNT) ;; Maximum 10% fee cap
+    (var-set protocol-fee-rate new-rate)
+    (ok true)
+  )
+)
